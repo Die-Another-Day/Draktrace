@@ -20,6 +20,11 @@ entered anywhere.
 - Verified 2026-11-30 via the Neon SQL Editor: `SELECT version()` →
   PostgreSQL 18.7; test table created, one row inserted and read back
   (`count = 1`), table dropped. Database left clean (0 tables).
+- **Loaded with the real repo data 2026-11-30 13:10 IST:** the full
+  `database/SQL/schema.sql` ran clean (60 statements, 18 tables + 2
+  views) and `database/SQL/seed.sql` ran clean (12 statements) in the
+  SQL Editor. Row counts verified: users 3, source 1, crawl_job 1,
+  alerts 3, iocs 3, cases 1, investigations 1, refresh_tokens 0.
 
 ## MongoDB — Atlas (M0, free forever)
 
@@ -34,18 +39,32 @@ entered anywhere.
   document inserted into `darktrace._verify` (read back, count = 1), then
   deleted and the collection dropped. Cluster left empty (no databases),
   as the backend has not run against it yet.
+- **Loaded with the real repo data 2026-11-30 13:19 IST:** all 124 seed
+  documents are in, verified in the Data Explorer — threats 40,
+  indicators 40, alerts 6, crawled_documents 3, activity_events 29,
+  siem_events 2, crawl_logs 4 (57.59 kB data, 7 collections, 7 indexes).
+  Loaded by the `seedDarktrace` App Services Function in the
+  `Triggers` app (it fetches the 7 `database/noSQL/seed_data/*.json`
+  files from this repo on GitHub and inserts them; it clears each
+  collection first, so it is safe to re-run). Note: MongoDB has
+  **retired the Data API** (end of life, blocked in the console), so
+  there is no Data API key — the Function is the HTTPS loading route.
 
 ## Verification status (2026-11-30)
 
-- Neon: verified storing data (SQL Editor test above).
-- Atlas: verified storing data (Data Explorer test above).
-- End-to-end backend run against the cloud databases: **not run from this
-  machine** — this sandbox's network proxy intercepts outbound database
-  ports (5432/27017), so the backend cannot reach Neon/Atlas from here.
-  The backend code is unchanged and was proven end-to-end against local
-  PostgreSQL 16 + MongoDB 7 on 2026-11-20 (75 tests pass). Run it from any
-  normal network with `DATABASE_URL` + `MONGO_URL` set and it will
-  `init_schema()` on Postgres and seed/use the Mongo collections as before.
+- Neon: schema + seed loaded and verified (see above) — 18 tables + 2
+  views, row counts match the seed.
+- Atlas: all 124 seed documents loaded and verified (see above).
+- End-to-end backend run against the cloud databases: **not run from
+  this machine** — this sandbox's network turns off database
+  connections by policy ("Database connections is turned off for this
+  assistant"), so the backend cannot reach Neon/Atlas from here and no
+  tunnel was attempted around that. The backend code is unchanged and
+  was proven end-to-end against local PostgreSQL 16 + MongoDB 7 on
+  2026-11-20 (75 tests pass). Run it from any normal network with
+  `DATABASE_URL` + `MONGO_URL` set; `init_schema()` is idempotent, so
+  it will apply the same schema on top of what is already loaded, and
+  `seed.py` upserts, so re-seeding is safe.
 
 ## Running the backend against the cloud DBs
 
