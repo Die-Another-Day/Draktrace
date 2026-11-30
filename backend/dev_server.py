@@ -6,19 +6,22 @@ accounts, sessions, sources and jobs in memory and alerts in Redis,
 so everything except alerts vanished on every restart. Since the
 database integration it stores:
 
-  PostgreSQL (``backend/db_utils.py``) — users (logins, roles),
-  sources, crawl jobs, cases (counts) and revoked JWTs.
+  PostgreSQL (``backend/db_utils.py`` + ``database/SQL/schema.sql``) —
+  users, sources, crawl jobs, cases, and hashed revoked-token markers.
   MongoDB (``backend/app/services/mongo_store.py``,
-  collections in ``database/nosql/``) — alerts and threats.
+  collections in ``database/noSQL/``) — alerts and threats.
 
 Redis is no longer used by this backend at all.
 
-Setup (see also ``database/README.md`` and ``backend/.env.example``)::
+Setup (see ``database/SQL/README.md`` and ``backend/.env.example``)::
 
-    docker compose -f ../database/docker-compose.yml up -d   # postgres + mongo
-    cp .env.example .env        # set DATABASE_URL, MONGO_URL, JWT_SECRET_KEY
-    python -m database.nosql.seed   # optional: load the 124 Mongo seed docs
+    # Create/provision PostgreSQL and MongoDB separately; set their URLs in the backend environment.
+    Copy-Item .env.example .env
     uvicorn dev_server:app --reload --port 8000
+
+From the repository root, optionally load Mongo seed data with
+``python -m database.noSQL.seed`` (set ``MONGO_URL`` / ``MONGO_DB`` in that
+process environment when they differ from the local defaults).
 
 Endpoints keep the shapes the frontend already uses (``frontend/src/api.js``),
 plus the new threat endpoints:
@@ -33,13 +36,11 @@ plus the new threat endpoints:
   GET  /api/v1/crawl-jobs     POST /api/v1/crawl-jobs
 
 Auth is JWT (``backend/app/core/security.py``: scrypt passwords, 15-minute
-access tokens, 7-day refresh tokens). The token subject is the username,
-matching ``backend/app/api/v1/auth.py``. Revocation is durable: logout /
-refresh writes the JTI to Postgres ``revoked_tokens`` (and to the
-in-process set in ``security.py``), and every authenticated request
-checks the table, so a revoked token stays revoked after a restart.
+access tokens, 7-day refresh tokens). Revocation markers are SHA-256 hashes
+stored in the existing SQL ``refresh_tokens`` table, so raw JTIs are not
+stored and revoked tokens remain rejected after a restart.
 
-What is still NOT wired up here (see ``database/README.md`` §7):
+What is still NOT wired up here:
 the production ``backend/main.py`` (its ES / Neo4j / MinIO / SIEM /
 blockchain services are missing from the repo), cases, investigations
 and evidence endpoints, and SIEM forwarding (alerts only record
@@ -50,11 +51,13 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
+import os
 from typing import Literal
 from urllib.parse import parse_qs
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -83,17 +86,29 @@ async def lifespan(app: FastAPI):
     # Fail fast, like app/main_jwt_demo.py: a dev server that silently
     # runs without its databases is worse than one that refuses to start.
     await db.init_pool()
-    await db.init_schema()
-    await mongo_store.init_mongo_store()
-    yield
-    await mongo_store.close_mongo_store()
-    await db.close_pool()
+    try:
+        await db.init_schema()
+        await mongo_store.init_mongo_store()
+        yield
+    finally:
+        try:
+            await mongo_store.close_mongo_store()
+        finally:
+            await db.close_pool()
+
+
+try:
+    _cors_origins = json.loads(os.getenv("CORS_ORIGINS", '["http://localhost:5173"]'))
+except json.JSONDecodeError as exc:
+    raise RuntimeError("CORS_ORIGINS must be a JSON array of origins") from exc
+if not isinstance(_cors_origins, list) or not all(isinstance(origin, str) for origin in _cors_origins):
+    raise RuntimeError("CORS_ORIGINS must be a JSON array of origins")
 
 
 app = FastAPI(title="DarkTrace development API", version="0.2.0-dev", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -139,7 +154,7 @@ async def _current_user(authorization: str = Header(default="")) -> dict:
     except TokenError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
     # Durable revocation check — decode_token only knows the in-memory set.
-    if await db.is_token_revoked(payload["jti"]):
+    if await db.is_token_revoked(payload["jti"], ACCESS):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
     user = await user_store.get_user(payload["sub"])
     if not user or user["status"] != "active":
@@ -205,18 +220,23 @@ async def refresh(body: RefreshRequest) -> dict:
         payload = decode_token(body.refresh_token, REFRESH)
     except TokenError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
-    if await db.is_token_revoked(payload["jti"]):
+    if await db.is_token_revoked(payload["jti"], REFRESH):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     # Rotation: the old refresh token is single-use.
     await _revoke_in_db(payload, "refresh")
     return _issue_tokens(payload["sub"]).model_dump()
 
 
-@app.post("/api/v1/auth/logout", status_code=status.HTTP_204_NO_CONTENT, tags=["Auth"])
+@app.post(
+    "/api/v1/auth/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    tags=["Auth"],
+)
 async def logout(
     body: RefreshRequest,
     authorization: str = Header(default=""),
-) -> None:
+) -> Response:
     if authorization.startswith("Bearer "):
         try:
             await _revoke_in_db(decode_token(authorization[len("Bearer "):], ACCESS), "access")
@@ -226,6 +246,7 @@ async def logout(
         await _revoke_in_db(decode_token(body.refresh_token, REFRESH), "refresh")
     except TokenError:
         pass
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/api/v1/auth/me", tags=["Auth"])

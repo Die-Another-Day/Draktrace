@@ -436,10 +436,10 @@ async def test_revoke_token_roundtrip(pool, user):
 
     jti = "jti_roundtrip_001"
     exp = datetime.now(timezone.utc) + timedelta(hours=1)
-    assert await db.is_token_revoked(jti) is False
+    assert await db.is_token_revoked(jti, "refresh") is False
     assert await db.revoke_token(jti, user["usr_id"], "refresh", exp) is True
     assert await db.revoke_token(jti, user["usr_id"], "refresh", exp) is False
-    assert await db.is_token_revoked(jti) is True
+    assert await db.is_token_revoked(jti, "refresh") is True
     assert await db.purge_expired_tokens() == 0  # nothing expired yet
 
 

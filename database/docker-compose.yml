@@ -7,10 +7,11 @@
 #   docker compose -f database/docker-compose.yml down -v     # wipes data (init scripts re-run)
 #
 # Init scripts run ONLY on first start with an empty volume:
-#   Postgres: no init scripts — the backend creates its tables itself
-#   (backend/db_utils.py init_schema() on startup). The standalone
-#   database/sql/ files were removed 2026-11-23.
-#   MongoDB:  nosql/init-mongo.js (validators + indexes; seed with seed.py after)
+#   Postgres: no init scripts — the backend applies the canonical
+#   database/SQL/schema.sql itself (backend/db_utils.py init_schema()
+#   on startup). database/SQL/ was restored by Parth 2026-11-30
+#   (commit 2b49448); the old standalone database/sql/ folder is gone.
+#   MongoDB:  noSQL/init-mongo.js (validators + indexes; seed with seed.py after)
 #   Redis:    no init — nothing in the backend uses Redis anymore.
 # If you change an init script, wipe the volume (down -v) or apply it manually.
 # Never use these passwords in production; override them in database/.env.
@@ -44,7 +45,7 @@ services:
       - "${MONGO_PORT:-27017}:27017"
     volumes:
       - darktrace-mongodata:/data/db
-      - ./nosql/init-mongo.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
+      - ./noSQL/init-mongo.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
       interval: 5s

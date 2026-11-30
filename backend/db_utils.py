@@ -50,11 +50,13 @@ CLI:
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 from urllib.parse import quote_plus
 
@@ -300,35 +302,9 @@ CREATE INDEX IF NOT EXISTS idx_crawl_job_state  ON crawl_job(state);
 CREATE SEQUENCE IF NOT EXISTS usr_id_seq;
 CREATE SEQUENCE IF NOT EXISTS src_id_seq;
 CREATE SEQUENCE IF NOT EXISTS job_id_seq;
-
--- JWT revocation (shared, durable). backend/app/core/security.py keeps
--- revoked JTIs only in an in-memory set, which is lost on every restart;
--- the dev backend checks this table too, so a logout survives a restart.
--- Matches database/sql/schema.sql; keep the two in sync.
-CREATE TABLE IF NOT EXISTS revoked_tokens (
-    jti         TEXT PRIMARY KEY,
-    usr_id      TEXT NOT NULL REFERENCES users(usr_id),
-    token_type  TEXT NOT NULL CHECK (token_type IN ('access','refresh')),
-    expires_at  TIMESTAMPTZ NOT NULL,
-    revoked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
-
--- Cases (investigator). Matches database/sql/schema.sql; keep the two in
--- sync. Alerts/threats for a case live in MongoDB with case_id = this id.
-CREATE TABLE IF NOT EXISTS cases (
-    case_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    title       TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL DEFAULT 'open'
-                CHECK (status IN ('open','investigating','closed','archived')),
-    created_by  TEXT NOT NULL REFERENCES users(usr_id),
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_cases_status ON cases(status);
-CREATE INDEX IF NOT EXISTS idx_cases_created_by ON cases(created_by);
 """
+
+_SQL_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "database" / "SQL" / "schema.sql"
 
 # prefix -> (table, id column); whitelist, also guards the f-strings below
 _ID_SPECS = {
@@ -340,9 +316,28 @@ _ID_SPECS = {
 
 @_db_errors
 async def init_schema(conn: Optional[asyncpg.Connection] = None) -> None:
-    """Create tables, indexes and id sequences if missing, then sync the sequences."""
+    """Apply the canonical SQL schema and sync core id sequences."""
     async with connection(conn) as c:
         await c.execute(SCHEMA_SQL)
+        await c.execute(_SQL_SCHEMA_PATH.read_text(encoding="utf-8"))
+        case_shape = await c.fetchrow(
+            """
+            SELECT
+                (SELECT data_type FROM information_schema.columns
+                 WHERE table_schema = current_schema()
+                   AND table_name = 'cases' AND column_name = 'case_id') AS case_id_type,
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'cases' AND column_name = 'owner_id'
+                ) AS has_owner_id
+            """
+        )
+        if case_shape["case_id_type"] != "text" or not case_shape["has_owner_id"]:
+            raise DatabaseError(
+                "The existing cases table does not match database/SQL/schema.sql "
+                "(expected TEXT case_id and owner_id); no automatic migration was applied."
+            )
         await sync_id_sequences(conn=c)
 
 
@@ -989,7 +984,7 @@ async def dashboard_counts(*, conn: Optional[asyncpg.Connection] = None) -> Row:
 
 
 # ---------------------------------------------------------------------------
-# JWT REVOCATION (durable — see the revoked_tokens table in SCHEMA_SQL)
+# JWT REVOCATION (durable — hashed markers in refresh_tokens)
 # ---------------------------------------------------------------------------
 
 
@@ -1007,22 +1002,33 @@ async def revoke_token(
     expiry, so expired rows can be purged later."""
     if token_type not in ("access", "refresh"):
         raise InvalidValueError("token_type must be 'access' or 'refresh'")
+    token_hash = hashlib.sha256(f"{token_type}:{jti}".encode("utf-8")).hexdigest()
     async with connection(conn) as c:
         result = await c.execute(
-            "INSERT INTO revoked_tokens (jti, usr_id, token_type, expires_at) "
-            "VALUES ($1, $2, $3, $4) ON CONFLICT (jti) DO NOTHING",
-            jti, usr_id, token_type, expires_at,
+            "INSERT INTO refresh_tokens (usr_id, token_hash, expires_at, revoked_at) "
+            "VALUES ($1, $2, $3, now()) ON CONFLICT (token_hash) DO NOTHING",
+            usr_id, token_hash, expires_at,
         )
     return result == "INSERT 0 1"
 
 
 @_db_errors
-async def is_token_revoked(jti: str, *, conn: Optional[asyncpg.Connection] = None) -> bool:
+async def is_token_revoked(
+    jti: str,
+    token_type: str,
+    *,
+    conn: Optional[asyncpg.Connection] = None,
+) -> bool:
     """True if the JTI is revoked and its original expiry has not passed yet.
     (An expired token is rejected by the JWT expiry check anyway.)"""
+    if token_type not in ("access", "refresh"):
+        raise InvalidValueError("token_type must be 'access' or 'refresh'")
+    token_hash = hashlib.sha256(f"{token_type}:{jti}".encode("utf-8")).hexdigest()
     async with connection(conn) as c:
         row = await c.fetchrow(
-            "SELECT 1 FROM revoked_tokens WHERE jti = $1 AND expires_at > now()", jti
+            "SELECT 1 FROM refresh_tokens "
+            "WHERE token_hash = $1 AND revoked_at IS NOT NULL AND expires_at > now()",
+            token_hash,
         )
     return row is not None
 
@@ -1031,15 +1037,17 @@ async def is_token_revoked(jti: str, *, conn: Optional[asyncpg.Connection] = Non
 async def purge_expired_tokens(*, conn: Optional[asyncpg.Connection] = None) -> int:
     """Delete revocation rows whose tokens have expired. Returns rows deleted."""
     async with connection(conn) as c:
-        result = await c.execute("DELETE FROM revoked_tokens WHERE expires_at < now()")
+        result = await c.execute(
+            "DELETE FROM refresh_tokens WHERE revoked_at IS NOT NULL AND expires_at < now()"
+        )
     return int(result.split()[-1])
 
 
 # ---------------------------------------------------------------------------
-# CASES (minimal — full investigation tables live in database/sql/schema.sql)
+# CASES (full schema lives in database/SQL/schema.sql)
 # ---------------------------------------------------------------------------
 
-_CASE_COLS = "case_id, title, description, status, created_by, created_at, updated_at"
+_CASE_COLS = "case_id, title, description, status, owner_id, created_at, updated_at"
 
 
 @_db_errors
@@ -1054,7 +1062,7 @@ async def create_case(
         raise InvalidValueError("title is required")
     async with connection(conn) as c:
         record = await c.fetchrow(
-            f"INSERT INTO cases (title, description, created_by) VALUES ($1, $2, $3) "
+            f"INSERT INTO cases (title, description, owner_id) VALUES ($1, $2, $3) "
             f"RETURNING {_CASE_COLS}",
             title.strip(), description or "", created_by,
         )
@@ -1083,7 +1091,7 @@ if __name__ == "__main__":
             await init_pool()
             if command == "init":
                 await init_schema()
-                print("Schema ready (users, source, crawl_job, revoked_tokens, cases + id sequences).")
+                print("Schema ready (database/SQL/schema.sql; core id sequences synced).")
             elif command == "health":
                 print(await health_check())
             else:

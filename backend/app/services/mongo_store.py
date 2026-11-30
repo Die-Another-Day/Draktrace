@@ -1,10 +1,10 @@
 """MongoDB store for the DarkTrace dev backend (alerts + threats).
 
-This is the backend half of ``database/nosql/``: the collections,
+This is the backend half of ``database/noSQL/``: the collections,
 validators and seed data live there (``init-mongo.js``, ``models.py``,
 ``seed.py``); this module is the only place ``dev_server.py`` talks to
 MongoDB from. It uses the shared client in
-``database/nosql/mongo_client.py`` (Motor, async) so there is exactly
+``database/noSQL/mongo_client.py`` (Motor, async) so there is exactly
 one connection setup in the repo.
 
 Collections used here (all in the ``darktrace`` database):
@@ -13,7 +13,7 @@ Collections used here (all in the ``darktrace`` database):
             dev backend at all.
   threats — threat-intelligence documents seeded from
             ``frontend/src/mock-data/threats.json`` via
-            ``python -m database.nosql.seed``.
+            ``python -m database.noSQL.seed``.
 
 Cross-store references are plain strings: ``alerts.case_id`` /
 ``threats.case_id`` point at Postgres ``cases.case_id`` and
@@ -36,10 +36,10 @@ from typing import Any, Optional
 # database/ lives at the repository root, next to backend/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from database.nosql.models import Alert as AlertModel  # noqa: E402
-from database.nosql.models import Threat as ThreatModel  # noqa: E402
-from database.nosql.mongo_client import close_mongo, health_check as mongo_health  # noqa: E402
-from database.nosql.mongo_client import init_mongo, mongo  # noqa: E402
+from database.noSQL.models import Alert as AlertModel  # noqa: E402
+from database.noSQL.models import Threat as ThreatModel  # noqa: E402
+from database.noSQL.mongo_client import close_mongo, health_check as mongo_health  # noqa: E402
+from database.noSQL.mongo_client import init_mongo, mongo  # noqa: E402
 
 __all__ = [
     "init_mongo_store",
@@ -95,7 +95,7 @@ def _threat_out(doc: dict) -> dict:
 async def init_mongo_store() -> None:
     """Connect and create the indexes this backend relies on.
 
-    Validators are applied by ``database/nosql/init-mongo.js`` (run by
+    Validators are applied by ``database/noSQL/init-mongo.js`` (run by
     docker compose on first start, or manually with mongosh); indexes
     are created here too so a manually-started MongoDB still works.
     """

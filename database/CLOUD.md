@@ -57,8 +57,8 @@ uvicorn dev_server:app --reload   # or: python dev_server.py
 ```
 
 First run creates the Postgres tables (`users`, `source`, `crawl_job`,
-`revoked_tokens`, `cases`) via `init_schema()`; Mongo collections
+`refresh_tokens`, `cases`) via `init_schema()`; Mongo collections
 (`threats`, `indicators`, `alerts`, `crawled_documents`, `activity_events`,
 `siem_events`, `crawl_logs`) are created on first write. To load the 124
-seed documents into Atlas: `python database/nosql/seed.py` with `MONGO_URL`
+seed documents into Atlas: `python database/noSQL/seed.py` with `MONGO_URL`
 set (see `database/README.md`).

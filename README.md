@@ -1,42 +1,49 @@
 # DarkTrace development setup
 
-This repository includes a minimal development API so the frontend can run without a crawler. It is backed by real databases: PostgreSQL stores users, sources, crawl jobs, cases and revoked JWTs; MongoDB stores alerts and threats. Everything survives API restarts. See `database/README.md` for the full data design.
+The local frontend uses `backend/dev_server.py`. It stores users, sources,
+crawl jobs, cases, and token revocation markers in PostgreSQL; alerts and
+threats are stored in MongoDB. PostgreSQL and MongoDB can run locally or be
+hosted separately from the API.
 
 ## Requirements
 
 - Node.js 18+
 - Python 3.11+
-- Docker (for PostgreSQL + MongoDB), or both databases running locally
+- PostgreSQL and MongoDB URLs reachable from the backend
 
-## Run locally
+## Configure and run the backend
 
-Open two PowerShell terminals from the repository root.
-
-### 1. Start the databases and the development API
+From the repository root, open a PowerShell terminal:
 
 ```powershell
-docker compose -f database/docker-compose.yml up -d
 cd backend
 Copy-Item .env.example .env
+# Set DATABASE_URL, MONGO_URL, JWT_SECRET_KEY, and CORS_ORIGINS in .env.
 python -m pip install -r requirements-dev.txt
 uvicorn dev_server:app --reload --port 8000
 ```
 
-The development API reads `DATABASE_URL`, `MONGO_URL` and `JWT_SECRET_KEY` from `backend\.env` (fill in `JWT_SECRET_KEY` with 32+ random characters). It refuses to start if either database is unreachable.
+`db_utils.init_schema()` applies the canonical, idempotent
+[`database/SQL/schema.sql`](database/SQL/schema.sql) at startup. The
+development API also creates its MongoDB indexes at startup. For hosted
+deployments, configure the same variables directly on the backend host rather
+than copying `.env` files between services. Set `CORS_ORIGINS` to a JSON array
+containing the deployed frontend origin, and set `VITE_API_URL` in the
+frontend's build environment to the backend URL.
 
-Optional: load the MongoDB seed data (40 threats, 40 indicators, 6 alerts, …) before starting:
+Optional MongoDB seed data can be loaded from the repository root with
+`python -m database.noSQL.seed`; provide `MONGO_URL` and `MONGO_DB` in that
+process environment if using non-local database settings.
 
-```powershell
-python -m database.nosql.seed
-```
-
-Check that it is running:
+Check backend and database connectivity:
 
 ```powershell
 Invoke-RestMethod http://localhost:8000/health
 ```
 
-### 2. Start the frontend
+## Run the frontend
+
+In another PowerShell terminal:
 
 ```powershell
 cd frontend
@@ -44,39 +51,25 @@ npm ci
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173), create an account, and sign in. The Vite development server automatically forwards `/api/*` requests to `http://localhost:8000`.
+Open [http://localhost:5173](http://localhost:5173), create an account, and
+sign in. The Vite development server proxies API requests to the local backend.
 
-## What works in development
+## Current backend coverage
 
-- Register, sign in, sign out, and session validation (JWT; logout revokes the token in Postgres, so it stays revoked after a restart)
-- Dashboard reads for alerts, summary, sources, and crawl jobs
-- Threat Intelligence reads threats from MongoDB (`GET /api/v1/threats`, triage with `PATCH /api/v1/threats/{threat_id}`)
-- Crawler page queues jobs against one safe, local development source (created automatically for the first registered user)
+- Register, sign in, sign out, token refresh, and session validation
+- Dashboard counts, sources, and queued crawl jobs in PostgreSQL
+- Alerts and threat intelligence in MongoDB
+- Crawling is not started; jobs remain queued and no URLs are fetched
 
-Queued jobs remain in `queued` state. No URLs are fetched and no crawler is started.
-
-## Deliberately not implemented
-
-The production-oriented `backend/main.py` remains untouched and is not the local development entry point. It requires modules that are not present in this workspace.
-
-Do **not** run `uvicorn main:app` for the minimal setup. Run `uvicorn dev_server:app` instead.
-
-See [unimplimented.md](unimplimented.md) for every deferred module, where it will be used, the endpoints involved, and its expected inputs/outputs.
+The production-oriented `backend/main.py` is a separate, incomplete entry
+point and is not the local frontend API. Use `uvicorn dev_server:app` for this
+setup.
 
 ## Verify
 
 ```powershell
-python -m py_compile backend\dev_server.py
-cd frontend
-npm run build
-```
-
-Run the integration tests against throwaway databases (see `backend/tests/test_dev_server.py` for the exact commands):
-
-```powershell
-$env:TEST_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/darktrace_test"
-$env:TEST_MONGO_URL="mongodb://localhost:27017"
-$env:TEST_MONGO_DB="darktrace_test"
 cd backend
-python -m pytest tests/test_dev_server.py test_db_utils.py tests/test_auth_api.py -v
+python -m pytest
+cd ..\frontend
+npm run build
 ```

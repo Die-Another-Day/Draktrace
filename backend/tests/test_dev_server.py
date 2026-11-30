@@ -8,7 +8,7 @@ not a fake. Run against throwaway databases::
     export TEST_MONGO_DB=darktrace_test
     pytest tests/test_dev_server.py -v
 
-The fixture wipes users / source / crawl_job / cases / revoked_tokens
+The fixture wipes users / source / crawl_job / cases / refresh_tokens
 and the Mongo alerts / threats / counters collections before every test.
 Skipped unless both TEST_DATABASE_URL and TEST_MONGO_URL are set.
 """
@@ -72,7 +72,7 @@ async def _wipe_postgres():
 
     async with db.connection() as conn:
         await conn.execute(
-            "TRUNCATE crawl_job, source, cases, revoked_tokens, users RESTART IDENTITY CASCADE"
+            "TRUNCATE crawl_job, source, cases, refresh_tokens, users RESTART IDENTITY CASCADE"
         )
 
 

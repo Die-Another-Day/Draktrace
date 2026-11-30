@@ -5,7 +5,7 @@
 > users, sources, crawl jobs, cases and revoked JWTs (via
 > `backend/db_utils.py`); MongoDB holds alerts and threats (via
 > `backend/app/services/mongo_store.py` on top of
-> `database/nosql/mongo_client.py`). Verified end-to-end against real
+> `database/noSQL/mongo_client.py`). Verified end-to-end against real
 > PostgreSQL 16 + MongoDB 7.0: register/login, alerts, threats, crawl
 > jobs, dashboard summary, refresh-token rotation and logout revocation
 > — see `backend/tests/test_dev_server.py`.
@@ -15,13 +15,14 @@
 > blockchain services, so it cannot run. Cases, investigations and
 > evidence have tables but no API endpoints yet (see §7).
 >
-> **SQL design files removed 2026-11-23:** the standalone
-> `database/sql/` folder (`schema.sql`, `seed.sql`) was removed at the
-> senior's request — this folder is now MongoDB-only. Note the backend
-> still uses PostgreSQL itself: `backend/db_utils.py` keeps the tables
-> (`users`, `source`, `crawl_job`, `revoked_tokens`, `cases`) and creates
-> them on startup, so logins, sources and crawl jobs still work. Only
-> the standalone `.sql` files are gone, not the Postgres usage.
+> **SQL files, then and now:** the standalone `database/sql/` folder
+> (`schema.sql`, `seed.sql`) was removed 2026-11-23 at the senior's
+> request. On 2026-11-30 Parth restored the SQL side in his own repo
+> (commit `2b49448` "modularized databases integration") as
+> `database/SQL/` (schema, seed, Alembic migrations) — that is now the
+> canonical SQL source, applied at startup by `db_utils.init_schema()`.
+> The backend still uses PostgreSQL itself, so logins, sources and
+> crawl jobs work either way.
 
 Repo: https://github.com/Parth101025r/darktrace (cloned 2026-11-20, HEAD `7e33f99`).
 
@@ -30,7 +31,7 @@ existed before this folder:
 
 | Before | Where | Problem |
 |---|---|---|
-| `users`, `source`, `crawl_job` | Postgres, `backend/db_utils.py` `SCHEMA_SQL` + `backend/main.py` | The only persistent tables. Correct — they live in `db_utils.py` (the standalone `sql/schema.sql` copy was removed 2026-11-23). |
+| `users`, `source`, `crawl_job` | Postgres, `database/SQL/schema.sql` (applied by `backend/db_utils.py` `init_schema()`) + `backend/main.py` | The only persistent tables. Correct — they live in `database/SQL/schema.sql`, the single canonical source. |
 | Alerts | Redis list `darktrace:alerts`, `backend/dev_server.py` | Volatile list, no query, no status, no case link. |
 | Accounts, sessions, sources, jobs (dev) | In-memory dicts, `backend/dev_server.py` | Cleared on every restart (says so in the root README). |
 | Threats, sources, crawlers, activity, charts | JSON fixtures, `frontend/src/mock-data/*.json` | Frontend demo data, not a store. |
@@ -52,9 +53,9 @@ entity lives in exactly one primary store, chosen by its shape.
 
 The user's example was right: **threat data is the NoSQL case**; **login
 details are the SQL case** — `users.password_hash` appears nowhere in
-`nosql/`.
+`noSQL/`.
 
-## 2. NoSQL — MongoDB (`nosql/`)
+## 2. NoSQL — MongoDB (`noSQL/`)
 
 Database `darktrace`. Schema enforced two ways: JSON Schema validators
 in `init-mongo.js` (server-side) and Pydantic models in `models.py`
@@ -76,7 +77,7 @@ the source registry, crawl-job state, cases, investigations, evidence
 pointers, audit log (all SQL, §3); the Neo4j graph and the Elasticsearch
 full-text index (separate services, §4).
 
-Seed data (`nosql/seed_data/`, generated from the repo's own mock data,
+Seed data (`noSQL/seed_data/`, generated from the repo's own mock data,
 not invented): 40 threats, 40 indicators, 6 alerts, 3 crawled documents,
 29 activity events, 2 SIEM events, 4 crawl logs = **124 documents**.
 
@@ -85,10 +86,11 @@ not invented): 40 threats, 40 indicators, 6 alerts, 3 crawled documents,
 The standalone SQL files (`sql/schema.sql`, `sql/seed.sql`) were
 removed 2026-11-23 at the senior's request — this folder is now
 MongoDB-only. The tables themselves still exist in the backend:
-`backend/db_utils.py` `SCHEMA_SQL` defines `users`, `source`,
-`crawl_job` (kept verbatim from the original repo), plus `cases` and
-`revoked_tokens` (added during the integration), and creates them on
-startup. The removed files also defined `investigations`,
+`backend/db_utils.py` `init_schema()` applies the canonical
+`database/SQL/schema.sql`, which defines `users`, `source`,
+`crawl_job`, plus `cases` and `refresh_tokens` (hashed revocation
+markers; Parth renamed the old `revoked_tokens` table in commit
+`2b49448`), and creates them on startup. The removed files also defined `investigations`,
 `evidence_records` and `audit_log` — those three tables no longer exist
 anywhere; they belonged to the production `main.py` endpoints, which
 cannot run anyway (see §7).
@@ -124,7 +126,7 @@ Example flows:
 - **Alert → SIEM:** high/critical alerts set `sent_to_siem` on the MongoDB
   alert document; inbound SIEM events land raw in `siem_events` until
   triaged into an `alert_id`.
-- **Dashboard numbers are computed, not stored:** `nosql/aggregations.py`
+- **Dashboard numbers are computed, not stored:** `noSQL/aggregations.py`
   has the pipelines for severity/category/time/source splits. Against the
   seed they reproduce `statistics.json` / `charts.json` exactly (40
   threats; critical 4, high 12, medium 15, low 9). `total_cases` /
@@ -138,27 +140,27 @@ cp database/.env.example database/.env   # then set real passwords
 docker compose -f database/docker-compose.yml up -d
 
 # MongoDB validators + indexes (also runs automatically on first `up`)
-mongosh "mongodb://localhost:27017/darktrace" --file database/nosql/init-mongo.js
+mongosh "mongodb://localhost:27017/darktrace" --file database/noSQL/init-mongo.js
 
 # MongoDB seed data (idempotent upserts; --validate-only needs no database)
 pip install pymongo pydantic
-python -m database.nosql.seed
+python -m database.noSQL.seed
 ```
 
 Backend wiring (done 2026-11-20, `backend/dev_server.py`):
-`database/nosql/mongo_client.py` (`init_mongo()` / `mongo()` / `health_check()`)
+`database/noSQL/mongo_client.py` (`init_mongo()` / `mongo()` / `health_check()`)
 mirrors `backend/db_utils.py` (`init_pool()` …) and both are called from
 the FastAPI lifespan. `backend/app/services/mongo_store.py` is the only
 place the backend talks to MongoDB (alerts + threats, validated against
-`database/nosql/models.py` before insert). `backend/db_utils.py` was
-extended with the `revoked_tokens` and `cases` tables plus
+`database/noSQL/models.py` before insert). `backend/db_utils.py` was
+extended with the `refresh_tokens` (hashed revocation markers) and `cases` tables plus
 `revoke_token` / `is_token_revoked` / `count_cases` / `create_case`.
 Redis is no longer used by the dev backend.
 
 ## 6. Verify
 
 ```bash
-python -m database.nosql.seed --validate-only   # 124 docs vs models.py, no DB
+python -m database.noSQL.seed --validate-only   # 124 docs vs models.py, no DB
 # MongoDB: db.threats.countDocuments() -> 40 ; db.indicators.countDocuments() -> 40
 #          db.alerts.countDocuments() -> 6  ; db.activity_events.countDocuments() -> 29
 ```
@@ -193,7 +195,7 @@ database/
 ├── README.md                  # this file — decisions, mapping, runbook
 ├── docker-compose.yml         # postgres:16 + mongo:7 + redis:7 (dev only)
 ├── .env.example               # DATABASE_URL / MONGO_URL / REDIS_URL
-├── nosql/
+├── noSQL/
 │   ├── init-mongo.js          # validators + indexes for 7 collections
 │   ├── models.py              # Pydantic v2 mirror of init-mongo.js
 │   ├── mongo_client.py        # Motor async client (mirrors db_utils.py)
